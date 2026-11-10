@@ -1,0 +1,78 @@
+x-db: &db
+  image: postgres:17-alpine
+  restart: unless-stopped
+  environment:
+    POSTGRES_USER: incident
+    POSTGRES_PASSWORD: prototype
+    POSTGRES_DB: incidents
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U incident -d incidents"]
+    interval: 3s
+    timeout: 3s
+    retries: 20
+
+x-app: &app
+  build: .
+  environment: &urls
+    DATABASE_URL_FI: postgresql://incident:prototype@db-fi:5432/incidents
+    DATABASE_URL_SE: postgresql://incident:prototype@db-se:5432/incidents
+    DATABASE_URL_DE: postgresql://incident:prototype@db-de:5432/incidents
+    DATABASE_URL_GLOBAL: postgresql://incident:prototype@db-global:5432/incidents
+  depends_on:
+    db-fi: {condition: service_healthy}
+    db-se: {condition: service_healthy}
+    db-de: {condition: service_healthy}
+    db-global: {condition: service_healthy}
+
+services:
+  db-fi:
+    <<: *db
+    ports: ["127.0.0.1:5433:5432"]
+    volumes: ["fi-data:/var/lib/postgresql/data"]
+  db-se:
+    <<: *db
+    ports: ["127.0.0.1:5434:5432"]
+    volumes: ["se-data:/var/lib/postgresql/data"]
+  db-de:
+    <<: *db
+    ports: ["127.0.0.1:5435:5432"]
+    volumes: ["de-data:/var/lib/postgresql/data"]
+  db-global:
+    <<: *db
+    ports: ["127.0.0.1:5436:5432"]
+    volumes: ["global-data:/var/lib/postgresql/data"]
+  init:
+    <<: *app
+    command: ["python", "-m", "incident_platform.bootstrap"]
+  app:
+    <<: *app
+    restart: unless-stopped
+    ports: ["127.0.0.1:8501:8501"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      init: {condition: service_completed_successfully}
+  sync:
+    <<: *app
+    restart: unless-stopped
+    command: ["python", "-m", "incident_platform.sync"]
+    depends_on:
+      init: {condition: service_completed_successfully}
+  test:
+    <<: *app
+    profiles: ["test"]
+    environment:
+      <<: *urls
+      RUN_DB_TESTS: "1"
+    command: ["python", "-m", "pytest", "-q"]
+    depends_on:
+      init: {condition: service_completed_successfully}
+
+volumes:
+  fi-data:
+  se-data:
+  de-data:
+  global-data:
