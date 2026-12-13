@@ -16,6 +16,14 @@ Open **http://localhost:8501**. First startup downloads images, builds the app,
 creates schemas and loads fictional demo data. Database volumes preserve changes
 across restarts. `docker compose down` stops the project and keeps those volumes.
 
+After changing application files, run `docker compose up -d --build app`, reload
+the browser and sign in again. Rebuild `sync` too when changing the worker:
+`docker compose up -d --build app sync`.
+
+If the page does not open, check `docker compose ps` and
+`docker compose logs --tail 50 app init sync`. Docker Desktop must be running;
+the app and database ports listed below must be available.
+
 ## Demo accounts
 
 Choose **Finland** as the account home country. Password: **`DemoSupport!2026`**.
@@ -32,6 +40,25 @@ Choose **Finland** as the account home country. Password: **`DemoSupport!2026`**
 Equivalent accounts exist for Sweden and Germany: replace `.fi` with `.se` or
 `.de` and select that account home country. There are 18 sample incidents total.
 
+For example, Sweden uses `employee.se@example.com` and `support.se@example.com`;
+Germany uses `employee.de@example.com` and `support.de@example.com`.
+All 18 seeded accounts use the password above unless subsequently changed.
+
+A fresh installation has three offices (Helsinki, Stockholm, Berlin), 18 accounts,
+18 incidents and 18 creation-history entries. Each country has these six incidents:
+
+| Subject | Category | Priority | Initial status | Reporter |
+| --- | --- | --- | --- | --- |
+| Laptop will not start | Hardware | High | Open | employee |
+| VPN disconnects during calls | Network | Normal | In Progress | employee |
+| Email does not synchronise | Email | Normal | Open | employee |
+| New monitor flickers | Hardware | Low | Resolved | employee |
+| Unable to access project drive | Access | High | Closed | employee |
+| Printer driver fails to install | Software | Normal | Open | employee2 |
+
+Totals change as users create or edit records. Startup adds missing seeded rows
+without resetting existing incidents or accounts. All seeded data are fictional.
+
 ## Features
 
 - Employees create incidents, view their own incidents and history, and edit their
@@ -47,6 +74,8 @@ Equivalent accounts exist for Sweden and Germany: replace `.fi` with `.se` or
   country, maintain office names/addresses, and view administrative audit records.
   They have no incident-content access. Password hashes never appear in these views.
 - The separate worker synchronises every 60 seconds even with no browser open.
+  Global IT can also click **Refresh reporting view** to synchronise immediately;
+  a confirmation or country-specific warning shows the outcome.
   It retries failed countries independently, upserts by UUID and increasing version,
   and removes reporting records missing from a successful source snapshot.
 
@@ -77,6 +106,51 @@ from timestamp watermarks. Advisory locks serialize overlapping syncs per countr
 failed snapshots never trigger deletion reconciliation. This is application-level
 replication, not PostgreSQL streaming replication. For large datasets, replace full
 scans with a transactional outbox/change feed including deletion tombstones.
+
+## Source layout and service contracts
+
+| File | Responsibility |
+| --- | --- |
+| `app.py` | Streamlit login, forms, queues, analytics and administration |
+| `incident_platform/service.py` | Authorised operations; docstrings describe inputs, outputs and errors |
+| `incident_platform/db.py` | Commit on success, rollback on error, close on exit |
+| `incident_platform/security.py` | Password hashing and verification |
+| `incident_platform/config.py` | Country/role/field choices and connection configuration |
+| `incident_platform/bootstrap.py` | Schema creation and repeatable fictional seed data |
+| `incident_platform/sync.py` | Replication and per-country failure handling |
+| `sql/operational.sql` | Operational tables, indexes and constraints |
+| `sql/reporting.sql` | Reporting projection and synchronisation health |
+| `tests/` | Password, database integration and Streamlit UI tests |
+| `scripts/` | Backup and isolated restore verification |
+
+The service accepts a `Session(home_country, user_id)` and rechecks its canonical
+account on every operation. Query results are dictionary rows. Country arguments
+use `FI`, `SE`, `DE`, with `GLOBAL` also accepted for database connections.
+`AccessDenied` rejects access, `Conflict` rejects stale drafts, and `ValueError`
+rejects invalid fields. Database exceptions propagate to the UI for handling.
+Incident/history writes share a transaction; account/office changes and their
+administrative audit entries also share a transaction in the target database.
+
+## Alignment with Part 1
+
+| Design or assignment requirement | Implemented behaviour |
+| --- | --- |
+| Chapter 2: login | Home-country authentication and role-specific starting screen |
+| Chapter 2: create an incident | Employee submission into the current office country's database |
+| Chapter 2: personal incidents | Own records, category/description editing and activity history |
+| Chapter 2: update an incident | Assignment, priority, status, notes and resolution |
+| Chapter 2: support queue | Country scope, status/priority filters and claiming |
+| Chapter 2: global analytics | Country workload, recurring categories and freshness |
+| Separate country databases | Three PostgreSQL services with separate persistent volumes |
+| Replication | One-way application-level copies into a fourth PostgreSQL service |
+| Concurrency and transactions | Version-checked updates and atomic incident/history commits |
+
+Differences from the mockups: details open on a separate screen rather than beside
+the list; IDs use a country prefix and UUID fragment rather than sequential mockup
+numbers. Attachments and external notifications are not implemented. The Word
+report's reporting allowlist takes precedence over slide wording suggesting that
+history is copied. Manual reporting sync is an addition; automatic replication
+remains enabled.
 
 ## Validate
 
@@ -130,8 +204,49 @@ The default local PostgreSQL ports are 5433 (FI), 5434 (SE), 5435 (DE), 5436
    save the other. The second must show a conflict until it reloads the record.
 4. Record a resolution and mark the incident Resolved, then Closed.
 5. Sign in as Global IT and wait up to a minute for the worker's next transfer.
-   Compare country workloads and inspect last-success timestamps.
+   Compare country workloads and inspect last-success timestamps. Alternatively,
+   click **Refresh reporting view** for immediate sync and a result message.
 6. Sign in as the other employee to show that the first employee's incident is absent.
+
+For concurrency, use independent sessions such as a normal browser window and a
+private window, signed in as `support.fi@example.com` and `support2.fi@example.com`.
+Both must open the same incident before the first saves.
+
+The global dashboard shows counts/charts rather than ticket subjects. Its
+**Countries** filter must include the incident's country. The worker and dashboard
+each run on a 60-second interval, so automatic visibility can take roughly two
+minutes. The refresh button synchronises first, then reads the reporting copy;
+it displays a success message or a warning listing countries that did not refresh.
+
+### Part 1 Section 3.5 validation demonstrations
+
+| Scenario | Demonstration |
+| --- | --- |
+| Valid/invalid login | Try an incorrect password, then valid credentials |
+| Country partitioning | Create as each country's employee; show the corresponding local support queue |
+| Employee access | Sign in as employee2; the first employee's new incident is absent |
+| Local IT access | Show the fixed country and local support workspace |
+| Global IT access | Show reporting without incident-edit controls |
+| Reporting sync | Create/update locally; show updated global counts after a worker cycle |
+| Concurrent edits | Save in one technician session; show conflict and reload in the other |
+
+UI demonstrations show visible behaviour; integration tests also verify database
+partitioning, rejected access and transactional consistency directly.
+
+## Submission checklist
+
+- Provide an accessible repository/archive link containing source, SQL,
+  `compose.yaml`, `Dockerfile`, `requirements.txt`, tests and this README.
+- Verify startup with the documented command. Existing Docker volumes are not
+  required: bootstrap creates schemas and fictional demo data.
+- Record a video of at most 10 minutes. Suggested allocation: 1 minute for
+  architecture/login, 2 for employee creation/reading, 2 for support processing,
+  1 for ownership/country restrictions, 2 for concurrent edits, 1 for reporting
+  replication, and 1 for test evidence and limitations.
+- Update Part 1's draft validation claims using measured results in `VALIDATION.md`.
+  Distinguish mockup numbers from actual seeded counts.
+- Review externally adapted functions for attribution and follow the course's
+  disclosure rules. A dependency list alone does not establish code originality.
 
 ## Operations
 
@@ -154,3 +269,23 @@ secrets, TLS, login throttling, session expiry, password reset, protected backup
 retention procedures and tested recovery objectives. No production RTO, RPO or
 regulatory compliance is claimed. An unavailable home database prevents its users
 from authenticating; other countries can keep processing their own incidents.
+
+## Dependencies and references
+
+Python packages are pinned in `requirements.txt`; image tags appear in `Dockerfile`
+and `compose.yaml`. The following projects provide framework/tool functionality:
+
+- [Python](https://www.python.org/): application language, standard-library password
+  hashing, UUIDs and logging; container runtime Python 3.12.
+- [Streamlit](https://docs.streamlit.io/): UI and `AppTest` testing; version 1.51.0.
+- [Pandas](https://pandas.pydata.org/docs/): reporting aggregation and CSV export;
+  installed through Streamlit's dependencies, not separately pinned.
+- [Psycopg](https://www.psycopg.org/psycopg3/docs/): PostgreSQL driver and transaction
+  handling; `psycopg[binary]` 3.2.12.
+- [PostgreSQL](https://www.postgresql.org/docs/17/): relational storage, constraints,
+  transactions and advisory locks; image `postgres:17-alpine`.
+- [pytest](https://docs.pytest.org/): automated tests; version 8.4.2.
+- [Docker Compose](https://docs.docker.com/compose/): local multi-container deployment.
+
+These are dependency acknowledgements, not a certification of application-code
+originality. Any functions adapted from other sources need their own references.

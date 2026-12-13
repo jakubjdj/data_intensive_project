@@ -14,10 +14,17 @@ DEMO_PASSWORD = 'DemoSupport!2026'
 
 
 def uid(value):
+    """Return a deterministic UUID for a demo key so repeated seeding is safe."""
     return uuid5(NAMESPACE_URL, 'incident-prototype/' + value)
 
 
 def bootstrap():
+    """Create schemas and missing demo rows, then sync reporting; return None.
+
+    Seed three offices, 18 home accounts and 18 incidents plus creation history.
+    Existing rows are preserved, including changed passwords and incident states.
+    Database/schema errors propagate; reporting failures are handled by sync_once.
+    """
     hashed = hash_password(DEMO_PASSWORD)
     for country, city in [('FI','Helsinki'), ('SE','Stockholm'), ('DE','Berlin')]:
         with connect(country) as conn:

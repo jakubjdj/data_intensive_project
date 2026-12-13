@@ -1,9 +1,11 @@
+"""Salted PBKDF2 password storage using Python's standard library."""
 import hashlib
 import hmac
 import secrets
 
 
 def hash_password(password):
+    """Return a salted PBKDF2-SHA256 string; reject passwords under 10 characters."""
     if len(password) < 10:
         raise ValueError("Use at least 10 characters for passwords.")
     salt = secrets.token_hex(16)
@@ -12,6 +14,7 @@ def hash_password(password):
 
 
 def verify_password(password, stored):
+    """Return whether plaintext matches a stored hash; reject malformed formats."""
     try:
         algorithm, rounds, salt, expected = stored.split("$")
         if algorithm != "pbkdf2_sha256":

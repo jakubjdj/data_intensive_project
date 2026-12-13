@@ -220,7 +220,13 @@ def analytics(session):
     st.title('Global overview')
     st.caption('Country workloads and recurring issues · Aggregated from the reporting copy')
     if st.button('Refresh reporting view'):
-        st.rerun()
+        with st.spinner('Synchronising reporting data…'):
+            results = svc.refresh_reporting(session)
+        failed = [COUNTRIES[country] for country, ok in results.items() if not ok]
+        if failed:
+            st.warning('Reporting could not refresh for: ' + ', '.join(failed) + '. Try again shortly.')
+        else:
+            st.success('Reporting updated from all three countries.')
     rows, states = svc.reporting(session)
     now = datetime.now(timezone.utc)
     by_country = {r['office_country']: r for r in states}

@@ -10,6 +10,13 @@ FIELDS = 'incident_id,office_country,category,priority,status,created_at,updated
 
 
 def sync_country(country):
+    """Copy one FI/SE/DE snapshot to reporting; return True after a committed sync.
+
+    Return False if another transfer holds the country advisory lock. Upsert only
+    newer versions and remove reporting rows absent from a successful snapshot.
+    Read no personal fields or history. Invalid countries raise ValueError;
+    database failures propagate and roll back this country's reporting transaction.
+    """
     if country not in COUNTRIES:
         raise ValueError('Unknown country')
     with connect('GLOBAL') as target:
@@ -42,6 +49,11 @@ def sync_country(country):
 
 
 def sync_once():
+    """Attempt each country independently; return {country: success_bool}.
+
+    Catch transfer errors, log their class and attempt to record sync health.
+    One failed country does not prevent the remaining countries from syncing.
+    """
     results = {}
     for country in COUNTRIES:
         try:
@@ -63,6 +75,7 @@ def sync_once():
 
 
 def main():
+    """Run reporting cycles approximately every 60 seconds until interrupted."""
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
     while True:
         started = time.monotonic()

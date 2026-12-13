@@ -6,6 +6,12 @@
 - [x] Implement and document role/country/ownership checks and version conflicts.
 - [x] Provide automated PostgreSQL and Streamlit tests.
 - [x] Provide backup and isolated restore-check scripts.
+- [x] Document service inputs, outputs, access rules and common errors.
+- [x] Map implemented scenarios and design differences to Part 1.
+- [x] Record the 29 November 2026 result: 18 tests passed, including manual reporting refresh.
+- [x] List dependencies and official reference links in the README.
+- [ ] Review adapted code for additional attribution and course disclosure requirements.
+- [ ] Provide an accessible source repository/archive link for submission.
 - [ ] Capture screenshots from the running prototype for the final report.
 - [ ] Record the Part 2 demo video using the README walkthrough.
 - [ ] Replace draft prototype claims in the report with measured test results.

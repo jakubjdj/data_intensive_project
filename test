@@ -1,0 +1,41 @@
+{
+  "CID": "C001",
+  "NAME": "Masa Meikäläinen",
+  "ADDRESS": {
+    "STREET": "Meikäläisenkatu 1",
+    "CITY": "Stadi",
+    "STATE": "Uusimaa",
+    "COUNTRY": "SUOMI"
+  },
+  "PHONES": [
+    "+358401234567",
+    "+358501234567"
+  ],
+  "ORDERS": [
+    {
+      "OID": "O100",
+      "O-DATE": "2026-11-12",
+      "O-TOTAL": 2050.00,
+      "ORDER-ITEMS": [
+        {
+          "LINE-ID": 1,
+          "PID": "P10",
+          "QTY": 2,
+          "PRODUCT": {
+            "P-NAME": "Laptop",
+            "PRICE": 1000.00
+          }
+        },
+        {
+          "LINE-ID": 2,
+          "PID": "P20",
+          "QTY": 1,
+          "PRODUCT": {
+            "P-NAME": "Mouse",
+            "PRICE": 50.00
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -42,6 +42,23 @@ def test_invalid_login_stays_on_signin(databases):
     assert 'session' not in app.session_state
 
 
+def test_reporting_refresh_syncs_new_incident(accounts):
+    from incident_platform import service as svc
+    from incident_platform.sync import sync_once
+
+    sync_once()
+    app = signin('global')
+    before = int(next(m for m in app.metric if m.label == 'Total incidents').value)
+    _, incident_id = svc.create_incident(
+        accounts['FI']['employee'], 'Refresh demo', 'New incident awaiting reporting sync.', 'Hardware')
+    assert incident_id not in [r['incident_id'] for r in svc.reporting(accounts['FI']['global'])[0]]
+    next(b for b in app.button if b.label == 'Refresh reporting view').click().run()
+    assert not app.exception and not app.error
+    assert any('Reporting updated' in s.value for s in app.success)
+    assert int(next(m for m in app.metric if m.label == 'Total incidents').value) == before + 1
+    assert incident_id in [r['incident_id'] for r in svc.reporting(accounts['FI']['global'])[0]]
+
+
 def test_support_save_and_stale_draft_reload(databases):
     first, second = signin('support'), signin('support2')
     first_id = next(b.label for b in first.button if b.label.startswith('FI-'))

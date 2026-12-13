@@ -5,3 +5,7 @@ __pycache__/
 .runtime/
 backups/
 documents/
+document/
+*.[pP][pP][tT][xX]
+*.[pP][pP][xX][tT]
+*.[dD][oO][cC][xX]

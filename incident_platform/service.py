@@ -11,20 +11,28 @@ from .security import hash_password, verify_password
 
 
 class AccessDenied(ValueError):
+    """The session, role, country or incident ownership forbids an operation."""
     pass
 
 
 class Conflict(ValueError):
+    """The stored version or claim state no longer matches the caller's draft."""
     pass
 
 
 @dataclass(frozen=True)
 class Session:
+    """Account identity; permissions are reloaded from home_country on each call."""
     home_country: str
     user_id: UUID
 
 
 def authenticate(country, email, password):
+    """Return a Session for valid active home-country credentials, else None.
+
+    country is FI, SE or DE; email matching ignores case and surrounding space.
+    Invalid country codes raise ValueError; database failures propagate.
+    """
     with connect(country) as conn:
         user = conn.execute("SELECT * FROM users WHERE lower(email)=lower(%s) AND home_country=%s",
                             (email.strip(), country)).fetchone()
@@ -34,6 +42,11 @@ def authenticate(country, email, password):
 
 
 def actor(session, roles=ROLES):
+    """Return the canonical user dict for a Session and allowed role names.
+
+    Raise AccessDenied for an invalid session, missing/inactive account or role.
+    Re-reading the home account makes permission changes affect existing sessions.
+    """
     if not isinstance(session, Session):
         raise AccessDenied("Please sign in.")
     with connect(session.home_country) as conn:
@@ -45,18 +58,21 @@ def actor(session, roles=ROLES):
 
 
 def _choice(value, values, label):
+    """Return value if present in values; otherwise raise a labelled ValueError."""
     if value not in values:
         raise ValueError(f"Invalid {label}.")
     return value
 
 
 def _text(value, label, limit, required=True):
+    """Return stripped text within limit; reject invalid/required-empty input."""
     if not isinstance(value, str) or len(value.strip()) > limit or (required and not value.strip()):
         raise ValueError(f"{label} must contain {'1' if required else '0'}–{limit} characters.")
     return value.strip()
 
 
 def _mirror(conn, user, country):
+    """Ensure a local user reference in conn's transaction; return its office UUID."""
     # Immutable UUID references remain valid after an office move. Only the home
     # database authenticates this account; other countries keep FK-only mirrors.
     office = conn.execute("SELECT office_id FROM offices WHERE office_country=%s", (country,)).fetchone()
@@ -73,6 +89,12 @@ def _mirror(conn, user, country):
 
 
 def create_incident(session, title, description, category, priority="Normal"):
+    """Create an employee incident and history atomically; return (country, UUID).
+
+    Route to the employee's current country. Require a title (1-160 characters),
+    description (1-10000), and configured category/priority. The initial status is
+    Open and version is 0. Raise AccessDenied or ValueError for invalid requests.
+    """
     user = actor(session, ("Employee",))
     title = _text(title, "Title", 160)
     description = _text(description, "Description", 10000)
@@ -99,12 +121,19 @@ INCIDENT_SELECT = """SELECT i.*, o.office_country, o.office_name,
 
 
 def _scope(user, country):
+    """Validate country and reject Local IT access outside its current country."""
     _choice(country, COUNTRIES, "country")
     if user['role'] == 'Local IT' and user['current_country'] != country:
         raise AccessDenied("Support access is limited to your current country.")
 
 
 def list_incidents(session, country, status=None, priority=None):
+    """Return visible incident dicts, newest update first, with optional filters.
+
+    Employees see their own records in the requested country; Local IT sees its
+    current country's queue. Filters use configured status/priority values.
+    Raise AccessDenied for forbidden access or ValueError for invalid filters.
+    """
     user = actor(session, ("Employee", "Local IT"))
     _scope(user, country)
     clauses, args = ["TRUE"], []
@@ -123,6 +152,7 @@ def list_incidents(session, country, status=None, priority=None):
 
 
 def _read(conn, user, incident_id):
+    """Return an incident dict; raise AccessDenied if missing or not owned."""
     row = conn.execute(INCIDENT_SELECT + " WHERE i.incident_id=%s", (incident_id,)).fetchone()
     if not row or (user['role'] == 'Employee' and row['reporter_id'] != user['user_id']):
         raise AccessDenied("Incident not available to this account.")
@@ -130,6 +160,11 @@ def _read(conn, user, incident_id):
 
 
 def get_incident(session, country, incident_id):
+    """Return (incident dict, chronological history list) for an incident UUID.
+
+    Enforce employee ownership and Local IT country access; raise AccessDenied
+    when the incident is missing or unavailable to the caller.
+    """
     user = actor(session, ("Employee", "Local IT"))
     _scope(user, country)
     with connect(country) as conn:
@@ -141,6 +176,11 @@ def get_incident(session, country, incident_id):
 
 
 def technicians(session, country):
+    """Return active canonical Local IT identities assigned to country.
+
+    Require Local IT access to that country. Unavailable foreign home databases
+    are skipped; an unavailable database for country propagates its error.
+    """
     user = actor(session, ("Local IT",))
     _scope(user, country)
     results = []
@@ -158,6 +198,16 @@ def technicians(session, country):
 
 
 def update_incident(session, country, incident_id, expected_version, **changes):
+    """Save allowed fields and history atomically; return the new integer version.
+
+    expected_version is the version originally read by the caller. Employees may
+    change description/category; Local IT may change priority, status, assignee_id,
+    resolution and comment. comment becomes a history note. Resolved/Closed needs
+    a nonempty resolution; assignees must be active technicians in this country.
+
+    Raise Conflict for stale versions, AccessDenied for forbidden access/fields,
+    or ValueError for invalid values. Database failures roll back both writes.
+    """
     user = actor(session, ("Employee", "Local IT"))
     _scope(user, country)
     allowed = {'description', 'category'} if user['role'] == 'Employee' else {
@@ -207,6 +257,11 @@ def update_incident(session, country, incident_id, expected_version, **changes):
 
 
 def claim_incident(session, country, incident_id, expected_version):
+    """Assign an unassigned Open incident to Local IT; return its new version.
+
+    Set status to In Progress and record history through update_incident.
+    Raise Conflict if already claimed, no longer Open, or the version is stale.
+    """
     user = actor(session, ('Local IT',))
     row, _ = get_incident(session, country, incident_id)
     if row['assignee_id'] or row['status'] != 'Open':
@@ -215,7 +270,23 @@ def claim_incident(session, country, incident_id, expected_version):
                            assignee_id=user['user_id'], status='In Progress', comment='Claimed incident.')
 
 
+def refresh_reporting(session):
+    """For Global IT, sync now and return {country: success_bool} for FI/SE/DE.
+
+    A failed or already-running country transfer returns False. Raise AccessDenied
+    for other roles. This copies reporting fields without editing source incidents.
+    """
+    actor(session, ('Global IT',))
+    from .sync import sync_once
+    return sync_once()
+
+
 def reporting(session):
+    """For Global IT, return (reporting row list, per-country sync-state list).
+
+    Read only the reporting database; this call does not start synchronisation.
+    Raise AccessDenied for other roles. Source titles/personal details are absent.
+    """
     actor(session, ('Global IT',))
     with connect('GLOBAL') as conn:
         rows = conn.execute("SELECT * FROM reporting_incidents ORDER BY created_at DESC").fetchall()
@@ -224,6 +295,10 @@ def reporting(session):
 
 
 def admin_users(session, country):
+    """For administrators, list canonical accounts in country without hashes.
+
+    Return user dicts ordered by email, excluding foreign identity mirrors.
+    """
     actor(session, ('Administrator',))
     with connect(country) as conn:
         return conn.execute("""SELECT user_id,first_name,last_name,email,role,home_country,
@@ -232,6 +307,18 @@ def admin_users(session, country):
 
 
 def save_user(session, home, data, user_id=None, expected_version=None, password=None):
+    """Create/update a home account with an audit entry; return its user UUID.
+
+    Require an administrator Session and data containing exactly first_name,
+    last_name, email, role, current_country and active. New accounts require an
+    initial password of at least 10 characters. Updates require user_id and the
+    originally read expected_version; password is ignored for existing accounts.
+
+    home stays immutable when current_country changes. Raise Conflict for stale
+    updates, ValueError for invalid input, or AccessDenied for a forbidden role.
+    Duplicate email raises a database UniqueViolation. Account and audit commit
+    together; administrators cannot disable or demote their own account.
+    """
     admin = actor(session, ('Administrator',))
     _choice(home, COUNTRIES, 'home country')
     allowed = {'first_name', 'last_name', 'email', 'role', 'current_country', 'active'}
@@ -279,12 +366,18 @@ def save_user(session, home, data, user_id=None, expected_version=None, password
 
 
 def offices(session, country):
+    """For administrators, return office dicts from country ordered by name."""
     actor(session, ('Administrator',))
     with connect(country) as conn:
         return conn.execute("SELECT * FROM offices ORDER BY office_name").fetchall()
 
 
 def save_office(session, country, office_id, name, address):
+    """Update an office UUID's details and audit atomically; return None.
+
+    Require administrator access, a 1-200 character name and an optional address
+    up to 500 characters. Raise ValueError for invalid input or a missing office.
+    """
     admin = actor(session, ('Administrator',))
     name, address = _text(name, 'Office name', 200), _text(address, 'Address', 500, False)
     with connect(country) as conn:
@@ -297,6 +390,7 @@ def save_office(session, country, office_id, name, address):
 
 
 def audit_log(session, country):
+    """For administrators, return up to 100 audit dicts, newest first."""
     actor(session, ('Administrator',))
     with connect(country) as conn:
         return conn.execute("SELECT * FROM admin_audit ORDER BY changed_at DESC LIMIT 100").fetchall()
